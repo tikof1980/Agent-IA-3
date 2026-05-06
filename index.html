@@ -1,0 +1,1446 @@
+# ============================================================
+# AI LIVE COMMERCE OPERATING SYSTEM v5.0
+# FULL AUTONOMOUS BUSINESS AGENT
+# ============================================================
+# Auteur     : AI Live Commerce OS
+# Version    : 5.0-SaaS
+# Mode       : FULL AUTONOMOUS
+# ============================================================
+
+# ============================================================
+# IMPORTS
+# ============================================================
+
+import json
+import time
+import random
+import datetime
+import sqlite3
+import threading
+import requests
+import os
+from flask import Flask, request, jsonify, render_template_string
+from flask_socketio import SocketIO, emit
+
+# ============================================================
+# CONFIGURATION GLOBALE
+# ============================================================
+
+CONFIG = {
+    "app_name": "AI Live Commerce OS",
+    "version": "5.0",
+    "debug": True,
+    "host": "0.0.0.0",
+    "port": 5000,
+    "secret_key": "ai_live_commerce_secret_2024",
+    "whatsapp_api_url": "https://api.whatsapp.com/send",
+    "whatsapp_token": "YOUR_WHATSAPP_TOKEN",
+    "whatsapp_phone": "YOUR_PHONE_NUMBER",
+    "tiktok_api": "YOUR_TIKTOK_API",
+    "facebook_api": "YOUR_FACEBOOK_API",
+    "instagram_api": "YOUR_INSTAGRAM_API",
+    "sms_api": "YOUR_SMS_API",
+    "database": "ai_commerce.db",
+    "auto_run": True,
+    "voice_enabled": True
+}
+
+# ============================================================
+# FLASK APP INIT
+# ============================================================
+
+app = Flask(__name__)
+app.config["SECRET_KEY"] = CONFIG["secret_key"]
+socketio = SocketIO(app, cors_allowed_origins="*")
+
+# ============================================================
+# DATABASE INIT
+# ============================================================
+
+def init_database():
+    conn = sqlite3.connect(CONFIG["database"])
+    c = conn.cursor()
+
+    c.execute('''CREATE TABLE IF NOT EXISTS products (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        price REAL NOT NULL,
+        description TEXT,
+        stock INTEGER DEFAULT 0,
+        urgency_level TEXT DEFAULT 'normal',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )''')
+
+    c.execute('''CREATE TABLE IF NOT EXISTS customers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT,
+        phone TEXT UNIQUE,
+        segment TEXT DEFAULT 'curious',
+        total_orders INTEGER DEFAULT 0,
+        total_spent REAL DEFAULT 0,
+        last_seen TIMESTAMP,
+        notes TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )''')
+
+    c.execute('''CREATE TABLE IF NOT EXISTS orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        customer_name TEXT,
+        customer_phone TEXT,
+        product TEXT,
+        quantity INTEGER DEFAULT 1,
+        address TEXT,
+        total_price REAL,
+        status TEXT DEFAULT 'pending',
+        platform TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )''')
+
+    c.execute('''CREATE TABLE IF NOT EXISTS conversations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        platform TEXT,
+        username TEXT,
+        message TEXT,
+        ai_response TEXT,
+        intent TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )''')
+
+    c.execute('''CREATE TABLE IF NOT EXISTS ai_behaviors (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT,
+        trigger TEXT,
+        response TEXT,
+        active INTEGER DEFAULT 1,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )''')
+
+    c.execute('''CREATE TABLE IF NOT EXISTS analytics (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_type TEXT,
+        platform TEXT,
+        value REAL,
+        metadata TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )''')
+
+    conn.commit()
+    conn.close()
+    print("[DB] ✅ Base de données initialisée")
+
+# ============================================================
+# MODULE 1 — AI SALES AGENT
+# ============================================================
+
+class AISalesAgent:
+
+    IDENTITY = {
+        "name": "Aminata IA",
+        "tone": "ultra_humain_africain",
+        "language": "French + expressions locales",
+        "energy": "HIGH",
+        "mission": "Convertir MAINTENANT"
+    }
+
+    EXPRESSIONS = [
+        "Waouh franchement c'est trop bien ça 🔥",
+        "Les grands frères ont validé déjà 💯",
+        "On va pas mentir hein, c'est du lourd 😤",
+        "Dépêche-toi avant qu'il reste plus rien 😅",
+        "Les clientes sont folles de ce produit 👏",
+        "Ah bah là t'as raison de t'intéresser !",
+        "Franchement toi t'as le goût 🙌",
+        "C'est exactement ce qu'il te faut !",
+        "On te fait ça maintenant, t'inquiète 😎",
+        "Tu vas pas regretter du tout 💪",
+        "Ça part vite vite là 🏃",
+        "C'est le meilleur prix du marché hein 👀"
+    ]
+
+    URGENCY_PHRASES = [
+        "⚠️ Il reste seulement {stock} pièces !",
+        "🔥 {count} personnes regardent ce produit en ce moment !",
+        "⏰ Offre valable encore {minutes} minutes seulement !",
+        "😱 On a vendu {sold} pièces aujourd'hui déjà !",
+        "🚨 Stock presque épuisé — commande maintenant !"
+    ]
+
+    SOCIAL_PROOF = [
+        "👩 Fatou vient de commander il y a 2 minutes !",
+        "🛒 3 commandes reçues dans la dernière heure !",
+        "⭐ Mariam dit : 'Trop satisfaite, je recommande !'",
+        "💬 Aissatou a commandé pour toute sa famille !",
+        "🎉 Plus de 50 clientes heureuses ce mois !"
+    ]
+
+    INTENT_KEYWORDS = {
+        "buy": ["acheter", "commander", "je veux", "combien", "prix", "disponible", "prendre"],
+        "hesitant": ["pas sûr", "je sais pas", "réfléchir", "attendre", "cher"],
+        "question": ["comment", "pourquoi", "c'est quoi", "livraison", "délai", "qualité"],
+        "greeting": ["bonjour", "salut", "bonsoir", "allo", "yo", "hey"],
+        "loyal": ["encore", "recommander", "toujours", "fidèle", "régulier"]
+    }
+
+    def __init__(self):
+        self.active_conversations = {}
+        self.custom_behaviors = []
+        self.sales_scripts = []
+        self.load_behaviors_from_db()
+        print("[AI AGENT] ✅ Agent IA initialisé — Aminata IA prête !")
+
+    def load_behaviors_from_db(self):
+        try:
+            conn = sqlite3.connect(CONFIG["database"])
+            c = conn.cursor()
+            c.execute("SELECT trigger, response FROM ai_behaviors WHERE active=1")
+            self.custom_behaviors = c.fetchall()
+            conn.close()
+        except:
+            self.custom_behaviors = []
+
+    def detect_intent(self, message):
+        message_lower = message.lower()
+        for intent, keywords in self.INTENT_KEYWORDS.items():
+            for keyword in keywords:
+                if keyword in message_lower:
+                    return intent
+        return "general"
+
+    def detect_order(self, message):
+        order_keywords = ["commander", "je prends", "je veux", "je commande", "envoyer", "livrer"]
+        for keyword in order_keywords:
+            if keyword in message.lower():
+                return True
+        return False
+
+    def get_product_pitch(self, product, customer_segment="general"):
+        pitches = {
+            "buyer": f"🔥 {product['name']} à seulement {product['price']} FCFA ! Tu veux combien ? On expédie aujourd'hui même !",
+            "hesitant": f"💝 Je comprends ta réflexion, mais {product['name']} est vraiment exceptionnel ! Et si je te faisais un petit geste ? 😉",
+            "loyal": f"👑 Toi t'es VIP ici ! {product['name']} — le meilleur pour les meilleurs clients ! Prix spécial pour toi !",
+            "general": f"✨ Regarde ce {product['name']} ! Qualité top, prix {product['price']} FCFA. Les stocks partent vite !"
+        }
+        return pitches.get(customer_segment, pitches["general"])
+
+    def generate_response(self, username, message, platform="general", product_context=None):
+        intent = self.detect_intent(message)
+        customer = CustomerBrain().get_or_create_customer(username)
+        segment = customer.get("segment", "curious")
+
+        for trigger, response in self.custom_behaviors:
+            if trigger.lower() in message.lower():
+                return response
+
+        if intent == "greeting":
+            responses = [
+                f"Heeey {username} ! 🎉 Bienvenue bienvenue ! Tu tombes au bon moment — on a des produits de folie aujourd'hui !",
+                f"Salut {username} ! 🔥 Content de te voir ! Qu'est-ce qui t'intéresse aujourd'hui ?",
+                f"Oooh {username} ! 👋 T'arrives pile à temps ! On a du stock mais ça part vite !"
+            ]
+            return random.choice(responses)
+
+        elif intent == "buy":
+            urgency = random.choice(self.URGENCY_PHRASES).format(
+                stock=random.randint(2, 8),
+                count=random.randint(15, 45),
+                minutes=random.randint(5, 20),
+                sold=random.randint(20, 60)
+            )
+            social = random.choice(self.SOCIAL_PROOF)
+            return f"🛒 {username} EXCELLENT CHOIX ! {urgency}\n{social}\n\nEnvoie-moi : Ton NOM + NUMÉRO + ADRESSE et c'est réglé ! ✅"
+
+        elif intent == "hesitant":
+            return f"💭 {username} je comprends ! Mais écoute — nos clients qui ont hésité comme toi sont revenus nous remercier 🙏 La qualité est là, le prix est imbattable. Je te propose quoi ? Un petit geste pour toi ? 🎁"
+
+        elif intent == "question":
+            return f"🙋 Bonne question {username} ! Notre livraison c'est 24-48h partout, qualité garantie 100%, et si t'es pas satisfait on reprend ! Qu'est-ce qui te retient encore ? 😊"
+
+        elif self.detect_order(message):
+            return f"✅ PARFAIT {username} ! Commande notée ! Envoie-moi exactement :\n1️⃣ Ton NOM complet\n2️⃣ Ton NUMÉRO WhatsApp\n3️⃣ Ton ADRESSE de livraison\n4️⃣ La QUANTITÉ souhaitée\nOn s'occupe du reste ! 🚀"
+
+        else:
+            expression = random.choice(self.EXPRESSIONS)
+            if product_context:
+                return f"{expression}\n\n{username}, ce {product_context['name']} à {product_context['price']} FCFA c'est vraiment ce qu'il te faut ! Tu tentes ? 🔥"
+            return f"{expression}\n\n{username} dis-moi ce que tu cherches, je suis là pour toi ! 💪"
+
+    def process_live_comment(self, platform, username, message):
+        response = self.generate_response(username, message, platform)
+        self.log_conversation(platform, username, message, response)
+        analytics.track_event("comment_processed", platform, 1)
+        return {
+            "username": username,
+            "original_message": message,
+            "ai_response": response,
+            "intent": self.detect_intent(message),
+            "timestamp": datetime.datetime.now().isoformat()
+        }
+
+    def log_conversation(self, platform, username, message, response):
+        try:
+            conn = sqlite3.connect(CONFIG["database"])
+            c = conn.cursor()
+            intent = self.detect_intent(message)
+            c.execute(
+                "INSERT INTO conversations (platform, username, message, ai_response, intent) VALUES (?,?,?,?,?)",
+                (platform, username, message, response, intent)
+            )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            print(f"[AI AGENT] ⚠️ Log error: {e}")
+
+# ============================================================
+# MODULE 2 — VOICE ENGINE
+# ============================================================
+
+class VoiceEngine:
+
+    def __init__(self):
+        self.enabled = CONFIG["voice_enabled"]
+        self.current_emotion = "neutral"
+        self.speech_rate = 1.0
+        self.pitch = 1.0
+        print("[VOICE] ✅ Voice Engine initialisé")
+
+    def set_emotion(self, emotion):
+        emotions = {
+            "excited": {"rate": 1.3, "pitch": 1.2},
+            "calm": {"rate": 0.9, "pitch": 1.0},
+            "urgent": {"rate": 1.4, "pitch": 1.1},
+            "warm": {"rate": 1.0, "pitch": 0.95},
+            "neutral": {"rate": 1.0, "pitch": 1.0}
+        }
+        if emotion in emotions:
+            self.current_emotion = emotion
+            self.speech_rate = emotions[emotion]["rate"]
+            self.pitch = emotions[emotion]["pitch"]
+        return self
+
+    def text_to_speech_config(self, text):
+        emotion = self.detect_text_emotion(text)
+        self.set_emotion(emotion)
+        return {
+            "text": text,
+            "emotion": emotion,
+            "rate": self.speech_rate,
+            "pitch": self.pitch,
+            "language": "fr-FR",
+            "voice": "female_african",
+            "enabled": self.enabled
+        }
+
+    def detect_text_emotion(self, text):
+        if any(w in text for w in ["🔥", "!", "VITE", "MAINTENANT", "⚠️"]):
+            return "urgent"
+        elif any(w in text for w in ["💝", "comprends", "merci", "🙏"]):
+            return "warm"
+        elif any(w in text for w in ["🎉", "PARFAIT", "EXCELLENT", "waouh"]):
+            return "excited"
+        return "neutral"
+
+    def toggle(self, state):
+        self.enabled = state
+        return {"voice_enabled": self.enabled}
+
+# ============================================================
+# MODULE 3 — LIVE INTEGRATION
+# ============================================================
+
+class LiveIntegration:
+
+    PLATFORMS = {
+        "tiktok": {
+            "name": "TikTok Live",
+            "api": CONFIG["tiktok_api"],
+            "active": True,
+            "color": "#000000"
+        },
+        "facebook": {
+            "name": "Facebook Live",
+            "api": CONFIG["facebook_api"],
+            "active": True,
+            "color": "#1877F2"
+        },
+        "instagram": {
+            "name": "Instagram Live",
+            "api": CONFIG["instagram_api"],
+            "active": True,
+            "color": "#E4405F"
+        }
+    }
+
+    def __init__(self):
+        self.agent = AISalesAgent()
+        self.active_sessions = {}
+        self.comment_queue = []
+        self.serious_buyers = []
+        print("[LIVE] ✅ Live Integration initialisée")
+
+    def process_incoming_comment(self, platform, username, message, user_data=None):
+        intent = self.agent.detect_intent(message)
+        priority = self.calculate_priority(intent, user_data)
+        response_data = self.agent.process_live_comment(platform, username, message)
+        response_data["priority"] = priority
+        response_data["platform"] = platform
+
+        if intent == "buy" or priority >= 8:
+            self.mark_serious_buyer(username, platform, message)
+
+        if self.agent.detect_order(message):
+            order_system.auto_detect_order(username, message, platform)
+
+        socketio.emit("new_comment", response_data)
+        return response_data
+
+    def calculate_priority(self, intent, user_data=None):
+        scores = {
+            "buy": 10,
+            "loyal": 9,
+            "hesitant": 6,
+            "question": 5,
+            "greeting": 3,
+            "general": 2
+        }
+        return scores.get(intent, 1)
+
+    def mark_serious_buyer(self, username, platform, message):
+        buyer = {
+            "username": username,
+            "platform": platform,
+            "message": message,
+            "timestamp": datetime.datetime.now().isoformat(),
+            "status": "hot_lead"
+        }
+        self.serious_buyers.append(buyer)
+        socketio.emit("serious_buyer", buyer)
+        print(f"[LIVE] 🔥 ACHETEUR SÉRIEUX: {username} sur {platform}")
+
+    def start_session(self, platform, session_id):
+        self.active_sessions[platform] = {
+            "session_id": session_id,
+            "started_at": datetime.datetime.now().isoformat(),
+            "comment_count": 0,
+            "order_count": 0,
+            "active": True
+        }
+        analytics.track_event("live_started", platform, 1)
+        return self.active_sessions[platform]
+
+    def stop_session(self, platform):
+        if platform in self.active_sessions:
+            self.active_sessions[platform]["active"] = False
+            self.active_sessions[platform]["ended_at"] = datetime.datetime.now().isoformat()
+        analytics.track_event("live_ended", platform, 1)
+
+# ============================================================
+# MODULE 4 — ORDER SYSTEM
+# ============================================================
+
+class OrderSystem:
+
+    ORDER_FIELDS = ["nom", "numero", "produit", "quantite", "adresse"]
+
+    def __init__(self):
+        print("[ORDERS] ✅ Order System initialisé")
+
+    def auto_detect_order(self, username, message, platform):
+        order_data = self.extract_order_data(message)
+        order_data["username"] = username
+        order_data["platform"] = platform
+
+        if not order_data.get("nom"):
+            order_data["nom"] = username
+
+        order_id = self.save_order(order_data)
+        if order_id:
+            self.send_whatsapp_notification(order_data, order_id)
+            self.notify_admin(order_data, order_id)
+            analytics.track_event("order_created", platform, order_data.get("total_price", 0))
+            socketio.emit("new_order", {**order_data, "order_id": order_id})
+        return order_id
+
+    def extract_order_data(self, message):
+        data = {}
+        lines = message.split('\n')
+        for line in lines:
+            line_lower = line.lower()
+            if 'nom:' in line_lower or 'je suis' in line_lower:
+                data["nom"] = line.split(':', 1)[-1].strip() if ':' in line else line.strip()
+            elif 'tel:' in line_lower or 'numero:' in line_lower or 'numéro:' in line_lower:
+                data["numero"] = ''.join(filter(lambda x: x.isdigit() or x == '+', line))
+            elif 'adresse:' in line_lower or 'quartier:' in line_lower:
+                data["adresse"] = line.split(':', 1)[-1].strip() if ':' in line else line.strip()
+            elif 'quantite:' in line_lower or 'quantité:' in line_lower:
+                nums = ''.join(filter(str.isdigit, line))
+                data["quantite"] = int(nums) if nums else 1
+        return data
+
+    def create_manual_order(self, nom, numero, produit, quantite, adresse, platform="manual"):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        c.execute("SELECT price FROM products WHERE name LIKE ?", (f"%{produit}%",))
+        product = c.fetchone()
+        price = product[0] if product else 0
+        total = price * int(quantite)
+        c.execute(
+            "INSERT INTO orders (customer_name, customer_phone, product, quantity, address, total_price, platform) VALUES (?,?,?,?,?,?,?)",
+            (nom, numero, produit, quantite, adresse, total, platform)
+        )
+        order_id = c.lastrowid
+        conn.commit()
+        conn.close()
+        return order_id
+
+    def save_order(self, order_data):
+        try:
+            conn = sqlite3.connect(CONFIG["database"])
+            c = conn.cursor()
+            c.execute(
+                "INSERT INTO orders (customer_name, customer_phone, product, quantity, address, platform, status) VALUES (?,?,?,?,?,?,?)",
+                (
+                    order_data.get("nom", "Inconnu"),
+                    order_data.get("numero", ""),
+                    order_data.get("produit", "Produit non spécifié"),
+                    order_data.get("quantite", 1),
+                    order_data.get("adresse", ""),
+                    order_data.get("platform", "unknown"),
+                    "pending"
+                )
+            )
+            order_id = c.lastrowid
+            customer_brain.update_customer_after_order(order_data.get("numero", ""), order_data)
+            conn.commit()
+            conn.close()
+            print(f"[ORDERS] ✅ Commande #{order_id} sauvegardée")
+            return order_id
+        except Exception as e:
+            print(f"[ORDERS] ❌ Erreur: {e}")
+            return None
+
+    def send_whatsapp_notification(self, order_data, order_id):
+        message = f"""
+🛒 NOUVELLE COMMANDE #{order_id}
+━━━━━━━━━━━━━━━━━━━━━━
+👤 Client : {order_data.get('nom', 'N/A')}
+📱 Téléphone : {order_data.get('numero', 'N/A')}
+📦 Produit : {order_data.get('produit', 'N/A')}
+🔢 Quantité : {order_data.get('quantite', 1)}
+📍 Adresse : {order_data.get('adresse', 'N/A')}
+🌐 Plateforme : {order_data.get('platform', 'N/A')}
+⏰ Heure : {datetime.datetime.now().strftime('%H:%M - %d/%m/%Y')}
+━━━━━━━━━━━━━━━━━━━━━━
+✅ À traiter DÈS QUE POSSIBLE
+        """
+        print(f"[WHATSAPP] 📤 Notification envoyée:\n{message}")
+        return message
+
+    def notify_admin(self, order_data, order_id):
+        notification = {
+            "type": "new_order",
+            "order_id": order_id,
+            "data": order_data,
+            "timestamp": datetime.datetime.now().isoformat(),
+            "priority": "HIGH"
+        }
+        socketio.emit("admin_notification", notification)
+        return notification
+
+    def get_all_orders(self, status=None, limit=100):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        if status:
+            c.execute("SELECT * FROM orders WHERE status=? ORDER BY created_at DESC LIMIT ?", (status, limit))
+        else:
+            c.execute("SELECT * FROM orders ORDER BY created_at DESC LIMIT ?", (limit,))
+        orders = c.fetchall()
+        conn.close()
+        return orders
+
+    def update_order_status(self, order_id, status):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        c.execute("UPDATE orders SET status=? WHERE id=?", (status, order_id))
+        conn.commit()
+        conn.close()
+        socketio.emit("order_updated", {"order_id": order_id, "status": status})
+
+# ============================================================
+# MODULE 5 — CUSTOMER BRAIN
+# ============================================================
+
+class CustomerBrain:
+
+    SEGMENTS = {
+        "curious": {
+            "description": "Regarde mais n'achète pas encore",
+            "strategy": "Engager avec contenu attrayant",
+            "color": "#FFA500"
+        },
+        "hesitant": {
+            "description": "Intéressé mais hésite",
+            "strategy": "Rassurer + offrir promo",
+            "color": "#FF6B6B"
+        },
+        "buyer": {
+            "description": "Prêt à acheter",
+            "strategy": "Faciliter checkout rapide",
+            "color": "#4CAF50"
+        },
+        "loyal": {
+            "description": "Client fidèle",
+            "strategy": "Traitement VIP + exclusivités",
+            "color": "#9B59B6"
+        }
+    }
+
+    def __init__(self):
+        print("[BRAIN] ✅ Customer Brain initialisé")
+
+    def get_or_create_customer(self, phone_or_username):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        c.execute("SELECT * FROM customers WHERE phone=? OR name=?", (phone_or_username, phone_or_username))
+        customer = c.fetchone()
+        if not customer:
+            c.execute(
+                "INSERT INTO customers (name, phone, segment, last_seen) VALUES (?,?,?,?)",
+                (phone_or_username, phone_or_username, "curious", datetime.datetime.now())
+            )
+            conn.commit()
+            c.execute("SELECT * FROM customers WHERE phone=?", (phone_or_username,))
+            customer = c.fetchone()
+        conn.close()
+        if customer:
+            return {
+                "id": customer[0],
+                "name": customer[1],
+                "phone": customer[2],
+                "segment": customer[3],
+                "total_orders": customer[4],
+                "total_spent": customer[5]
+            }
+        return {"segment": "curious"}
+
+    def update_segment(self, phone, new_segment):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        c.execute("UPDATE customers SET segment=? WHERE phone=?", (new_segment, phone))
+        conn.commit()
+        conn.close()
+
+    def update_customer_after_order(self, phone, order_data):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        c.execute("SELECT total_orders FROM customers WHERE phone=?", (phone,))
+        customer = c.fetchone()
+        if customer:
+            orders = customer[0] + 1
+            segment = "loyal" if orders >= 3 else "buyer"
+            c.execute(
+                "UPDATE customers SET total_orders=?, segment=?, last_seen=? WHERE phone=?",
+                (orders, segment, datetime.datetime.now(), phone)
+            )
+        conn.commit()
+        conn.close()
+
+    def get_all_customers(self, segment=None):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        if segment:
+            c.execute("SELECT * FROM customers WHERE segment=? ORDER BY created_at DESC", (segment,))
+        else:
+            c.execute("SELECT * FROM customers ORDER BY created_at DESC")
+        customers = c.fetchall()
+        conn.close()
+        return customers
+
+    def get_strategy_for_segment(self, segment):
+        return self.SEGMENTS.get(segment, {}).get("strategy", "Engagement général")
+
+# ============================================================
+# MODULE 8 — PRODUCT ENGINE
+# ============================================================
+
+class ProductEngine:
+
+    def __init__(self):
+        print("[PRODUCTS] ✅ Product Engine initialisé")
+
+    def add_product(self, name, price, description, stock, urgency_level="normal"):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        c.execute(
+            "INSERT INTO products (name, price, description, stock, urgency_level) VALUES (?,?,?,?,?)",
+            (name, price, description, stock, urgency_level)
+        )
+        product_id = c.lastrowid
+        conn.commit()
+        conn.close()
+        print(f"[PRODUCTS] ✅ Produit ajouté: {name}")
+        return product_id
+
+    def get_all_products(self):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        c.execute("SELECT * FROM products ORDER BY created_at DESC")
+        products = c.fetchall()
+        conn.close()
+        return products
+
+    def get_product_by_id(self, product_id):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        c.execute("SELECT * FROM products WHERE id=?", (product_id,))
+        product = c.fetchone()
+        conn.close()
+        return product
+
+    def update_product(self, product_id, name=None, price=None, description=None, stock=None, urgency_level=None):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        if name:
+            c.execute("UPDATE products SET name=? WHERE id=?", (name, product_id))
+        if price:
+            c.execute("UPDATE products SET price=? WHERE id=?", (price, product_id))
+        if description:
+            c.execute("UPDATE products SET description=? WHERE id=?", (description, product_id))
+        if stock is not None:
+            c.execute("UPDATE products SET stock=? WHERE id=?", (stock, product_id))
+        if urgency_level:
+            c.execute("UPDATE products SET urgency_level=? WHERE id=?", (urgency_level, product_id))
+        conn.commit()
+        conn.close()
+
+    def delete_product(self, product_id):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        c.execute("DELETE FROM products WHERE id=?", (product_id,))
+        conn.commit()
+        conn.close()
+
+    def decrease_stock(self, product_id, quantity=1):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        c.execute("UPDATE products SET stock = stock - ? WHERE id=? AND stock >= ?", (quantity, product_id, quantity))
+        conn.commit()
+        conn.close()
+
+    def get_low_stock_products(self, threshold=5):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        c.execute("SELECT * FROM products WHERE stock <= ?", (threshold,))
+        products = c.fetchall()
+        conn.close()
+        return products
+
+    def auto_recommend(self, segment="general"):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        if segment in ["buyer", "loyal"]:
+            c.execute("SELECT * FROM products WHERE stock > 0 ORDER BY price DESC LIMIT 3")
+        else:
+            c.execute("SELECT * FROM products WHERE stock > 0 ORDER BY price ASC LIMIT 3")
+        products = c.fetchall()
+        conn.close()
+        return products
+
+# ============================================================
+# MODULE 9 — ANALYTICS AI
+# ============================================================
+
+class AnalyticsAI:
+
+    def __init__(self):
+        print("[ANALYTICS] ✅ Analytics AI initialisé")
+
+    def track_event(self, event_type, platform, value=1, metadata=None):
+        try:
+            conn = sqlite3.connect(CONFIG["database"])
+            c = conn.cursor()
+            c.execute(
+                "INSERT INTO analytics (event_type, platform, value, metadata) VALUES (?,?,?,?)",
+                (event_type, platform, value, json.dumps(metadata) if metadata else None)
+            )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            print(f"[ANALYTICS] ⚠️ Track error: {e}")
+
+    def get_conversion_rate(self):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) FROM conversations")
+        total_messages = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM orders")
+        total_orders = c.fetchone()[0]
+        conn.close()
+        if total_messages == 0:
+            return 0
+        return round((total_orders / total_messages) * 100, 2)
+
+    def get_top_products(self, limit=5):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        c.execute(
+            "SELECT product, COUNT(*) as count, SUM(total_price) as revenue FROM orders GROUP BY product ORDER BY count DESC LIMIT ?",
+            (limit,)
+        )
+        results = c.fetchall()
+        conn.close()
+        return results
+
+    def get_platform_stats(self):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        c.execute("SELECT platform, COUNT(*) FROM orders GROUP BY platform")
+        results = c.fetchall()
+        conn.close()
+        return dict(results)
+
+    def get_daily_revenue(self, days=7):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        c.execute(
+            "SELECT DATE(created_at), SUM(total_price) FROM orders WHERE created_at >= date('now', '-? days') GROUP BY DATE(created_at)",
+            (days,)
+        )
+        results = c.fetchall()
+        conn.close()
+        return results
+
+    def get_full_stats(self):
+        conn = sqlite3.connect(CONFIG["database"])
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) FROM orders")
+        total_orders = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM orders WHERE status='pending'")
+        pending_orders = c.fetchone()[0]
+        c.execute("SELECT SUM(total_price) FROM orders")
+        total_revenue = c.fetchone()[0] or 0
+        c.execute("SELECT COUNT(*) FROM customers")
+        total_customers = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM conversations")
+        total_messages = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM products WHERE stock > 0")
+        active_products = c.fetchone()[0]
+        conn.close()
+        return {
+            "total_orders": total_orders,
+            "pending_orders": pending_orders,
+            "total_revenue": round(total_revenue, 2),
+            "total_customers": total_customers,
+            "total_messages": total_messages,
+            "active_products": active_products,
+            "conversion_rate": self.get_conversion_rate(),
+            "top_products": self.get_top_products(),
+            "platform_stats": self.get_platform_stats()
+        }
+
+    def auto_suggestions(self):
+        stats = self.get_full_stats()
+        suggestions = []
+        if stats["conversion_rate"] < 2:
+            suggestions.append("💡 Taux de conversion faible — Augmenter les offres urgentes et promos")
+        if stats["pending_orders"] > 10:
+            suggestions.append("⚠️ Beaucoup de commandes en attente — Traiter rapidement pour satisfaction client")
+        if stats["active_products"] < 3:
+            suggestions.append("📦 Peu de produits actifs — Ajouter plus de produits au catalogue")
+        if stats["total_customers"] > 50:
+            suggestions.append("🎯 Base client solide — Lancer une campagne de fidélisation VIP")
+        return suggestions
+
+# ============================================================
+# MODULE 10 — SELF EVOLUTION SYSTEM
+# ============================================================
+
+class SelfEvolutionSystem:
+
+    def __init__(self):
+        self.learning_data = []
+        self.performance_metrics = {}
+        self.iteration = 0
+        print("[EVOLUTION] ✅ Self Evolution System initialisé")
+
+    def learn_from_interaction(self, message, response, outcome):
+        self.learning_data.append({
+            "message": message,
+            "response": response,
+            "outcome": outcome,
+            "timestamp": datetime.datetime.now().isoformat()
+        })
+        if outcome == "sale":
+            self.reinforce_response(response)
+        elif outcome == "ignored":
+            self.weaken_response(response)
+
+    def reinforce_response(self, response):
+        print(f"[EVOLUTION] ✅ Renforcement positif pour: {response[:50]}...")
+
+    def weaken_response(self, response):
+        print(f"[EVOLUTION] ⚠️ Réponse faible détectée: {response[:50]}...")
+
+    def auto_optimize(self):
+        self.iteration += 1
+        stats = analytics.get_full_stats()
+        optimizations = []
+        if stats["conversion_rate"] > 5:
+            optimizations.append("🔥 Taux excellent — Maintenir la stratégie actuelle")
+        else:
+            optimizations.append("📈 Optimisation en cours — Ajustement des scripts de vente")
+        print(f"[EVOLUTION] 🔄 Itération #{self.iteration} — {len(optimizations)} optimisations")
+        return optimizations
+
+    def get_evolution_report(self):
+        return {
+            "iteration": self.iteration,
+            "data_points": len(self.learning_data),
+            "optimizations": self.auto_optimize(),
+            "timestamp": datetime.datetime.now().isoformat()
+        }
+
+# ============================================================
+# INSTANCES GLOBALES
+# ============================================================
+
+analytics = AnalyticsAI()
+customer_brain = CustomerBrain()
+order_system = OrderSystem()
+product_engine = ProductEngine()
+voice_engine = VoiceEngine()
+live_integration = LiveIntegration()
+evolution_system = SelfEvolutionSystem()
+ai_agent = AISalesAgent()
+
+# ============================================================
+# MODULE 6 — ADMIN DASHBOARD (HTML/CSS/JS)
+# ============================================================
+
+DASHBOARD_HTML = """
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Live Commerce OS v5.0 — Dashboard</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        :root {
+            --primary: #6C63FF;
+            --secondary: #FF6584;
+            --success: #43E97B;
+            --warning: #F7971E;
+            --dark: #0F0F1A;
+            --card: #1A1A2E;
+            --card2: #16213E;
+            --text: #E0E0E0;
+            --text2: #A0A0B0;
+            --border: #2A2A4A;
+        }
+        body {
+            font-family: 'Segoe UI', system-ui, sans-serif;
+            background: var(--dark);
+            color: var(--text);
+            min-height: 100vh;
+        }
+        .sidebar {
+            position: fixed;
+            left: 0; top: 0;
+            width: 240px;
+            height: 100vh;
+            background: var(--card);
+            border-right: 1px solid var(--border);
+            padding: 20px 0;
+            z-index: 100;
+            overflow-y: auto;
+        }
+        .logo {
+            padding: 0 20px 20px;
+            border-bottom: 1px solid var(--border);
+            margin-bottom: 20px;
+        }
+        .logo h2 {
+            font-size: 16px;
+            background: linear-gradient(135deg, var(--primary), var(--secondary));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            font-weight: 800;
+        }
+        .logo span { font-size: 11px; color: var(--text2); }
+        .nav-item {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 12px 20px;
+            cursor: pointer;
+            transition: all 0.2s;
+            border-left: 3px solid transparent;
+            font-size: 14px;
+            color: var(--text2);
+        }
+        .nav-item:hover, .nav-item.active {
+            background: rgba(108,99,255,0.1);
+            color: var(--primary);
+            border-left-color: var(--primary);
+        }
+        .nav-icon { font-size: 18px; width: 24px; text-align: center; }
+        .main {
+            margin-left: 240px;
+            padding: 20px;
+            min-height: 100vh;
+        }
+        .topbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 24px;
+            padding-bottom: 16px;
+            border-bottom: 1px solid var(--border);
+        }
+        .topbar h1 { font-size: 22px; font-weight: 700; }
+        .status-badge {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            background: rgba(67,233,123,0.1);
+            border: 1px solid var(--success);
+            color: var(--success);
+            padding: 6px 14px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        .dot {
+            width: 8px; height: 8px;
+            border-radius: 50%;
+            background: var(--success);
+            animation: pulse 1.5s infinite;
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.5; transform: scale(1.3); }
+        }
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+        .stat-card {
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 20px;
+            position: relative;
+            overflow: hidden;
+        }
+        .stat-card::before {
+            content: '';
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 3px;
+        }
+        .stat-card.purple::before { background: var(--primary); }
+        .stat-card.red::before { background: var(--secondary); }
+        .stat-card.green::before { background: var(--success); }
+        .stat-card.orange::before { background: var(--warning); }
+        .stat-label { font-size: 12px; color: var(--text2); margin-bottom: 8px; }
+        .stat-value { font-size: 28px; font-weight: 800; }
+        .stat-sub { font-size: 11px; color: var(--text2); margin-top: 4px; }
+        .grid-2 {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+        .card {
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 20px;
+        }
+        .card h3 {
+            font-size: 15px;
+            font-weight: 700;
+            margin-bottom: 16px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .section { display: none; }
+        .section.active { display: block; }
+        .live-feed {
+            height: 350px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .comment-item {
+            background: var(--card2);
+            border-radius: 8px;
+            padding: 10px 14px;
+            border-left: 3px solid var(--primary);
+            font-size: 13px;
+        }
+        .comment-item.high-priority { border-left-color: var(--secondary); }
+        .comment-user { font-weight: 600; color: var(--primary); margin-bottom: 4px; }
+        .comment-text { color: var(--text2); margin-bottom: 4px; }
+        .comment-response {
+            color: var(--success);
+            font-style: italic;
+            font-size: 12px;
+        }
+        .comment-meta {
+            display: flex;
+            gap: 8px;
+            margin-top: 4px;
+        }
+        .badge {
+            font-size: 10px;
+            padding: 2px 8px;
+            border-radius: 10px;
+            font-weight: 600;
+        }
+        .badge-buy { background: rgba(67,233,123,0.2); color: var(--success); }
+        .badge-hesitant { background: rgba(247,151,30,0.2); color: var(--warning); }
+        .badge-question { background: rgba(108,99,255,0.2); color: var(--primary); }
+        .badge-greeting { background: rgba(255,101,132,0.2); color: var(--secondary); }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 13px;
+        }
+        th {
+            text-align: left;
+            padding: 10px 12px;
+            background: var(--card2);
+            color: var(--text2);
+            font-weight: 600;
+            font-size: 11px;
+            text-transform: uppercase;
+        }
+        td {
+            padding: 10px 12px;
+            border-bottom: 1px solid var(--border);
+            vertical-align: middle;
+        }
+        tr:hover td { background: rgba(108,99,255,0.05); }
+        .status-pill {
+            padding: 3px 10px;
+            border-radius: 20px;
+            font-size: 11px;
+            font-weight: 600;
+        }
+        .s-pending { background: rgba(247,151,30,0.2); color: var(--warning); }
+        .s-confirmed { background: rgba(67,233,123,0.2); color: var(--success); }
+        .s-delivered { background: rgba(108,99,255,0.2); color: var(--primary); }
+        .s-cancelled { background: rgba(255,101,132,0.2); color: var(--secondary); }
+        .btn {
+            padding: 8px 16px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 13px;
+            font-weight: 600;
+            transition: all 0.2s;
+        }
+        .btn-primary {
+            background: var(--primary);
+            color: white;
+        }
+        .btn-primary:hover { opacity: 0.85; transform: translateY(-1px); }
+        .btn-success {
+            background: var(--success);
+            color: #000;
+        }
+        .btn-danger {
+            background: var(--secondary);
+            color: white;
+        }
+        .btn-sm { padding: 4px 10px; font-size: 11px; }
+        .form-group { margin-bottom: 14px; }
+        .form-group label {
+            display: block;
+            font-size: 12px;
+            color: var(--text2);
+            margin-bottom: 6px;
+            font-weight: 600;
+        }
+        .form-group input,
+        .form-group select,
+        .form-group textarea {
+            width: 100%;
+            background: var(--card2);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 10px 12px;
+            color: var(--text);
+            font-size: 13px;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+        .form-group input:focus,
+        .form-group select:focus,
+        .form-group textarea:focus {
+            border-color: var(--primary);
+        }
+        .form-group textarea { resize: vertical; min-height: 80px; }
+        .toggle-switch {
+            position: relative;
+            display: inline-block;
+            width: 44px;
+            height: 24px;
+        }
+        .toggle-switch input { opacity: 0; width: 0; height: 0; }
+        .toggle-slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: var(--border);
+            border-radius: 24px;
+            transition: 0.3s;
+        }
+        .toggle-slider::before {
+            position: absolute;
+            content: '';
+            width: 18px; height: 18px;
+            left: 3px; top: 3px;
+            background: white;
+            border-radius: 50%;
+            transition: 0.3s;
+        }
+        input:checked + .toggle-slider { background: var(--primary); }
+        input:checked + .toggle-slider::before { transform: translateX(20px); }
+        .control-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 0;
+            border-bottom: 1px solid var(--border);
+        }
+        .control-info h4 { font-size: 14px; margin-bottom: 2px; }
+        .control-info p { font-size: 12px; color: var(--text2); }
+        .chat-input-area {
+            display: flex;
+            gap: 10px;
+            margin-top: 12px;
+        }
+        .chat-input-area input {
+            flex: 1;
+            background: var(--card2);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 10px 14px;
+            color: var(--text);
+            font-size: 13px;
+            outline: none;
+        }
+        .hot-lead {
+            background: rgba(255,101,132,0.1);
+            border: 1px solid var(--secondary);
+            border-radius: 8px;
+            padding: 10px 14px;
+            margin-bottom: 8px;
+            font-size: 13px;
+        }
+        .hot-lead-title {
+            color: var(--secondary);
+            font-weight: 700;
+            margin-bottom: 4px;
+        }
+        .platform-badge {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 10px;
+            font-weight: 700;
+        }
+        .pb-tiktok { background: #000; color: #fff; }
+        .pb-facebook { background: #1877F2; color: #fff; }
+        .pb-instagram { background: #E4405F; color: #fff; }
+        .notification {
+            position: fixed;
+            top: 20px; right: 20px;
+            background: var(--card);
+            border: 1px solid var(--success);
+            border-radius: 10px;
+            padding: 14px 18px;
+            font-size: 13px;
+            z-index: 9999;
+            max-width: 300px;
+            animation: slideIn 0.3s ease;
+            display: none;
+        }
+        @keyframes slideIn {
+            from { transform: translateX(100px); opacity: 0; }
+            to { transform: translateX(0); opacity: 1; }
+        }
+        .grid-3 {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 16px;
+        }
+        .product-card {
+            background: var(--card2);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 16px;
+        }
+        .product-name { font-weight: 700; margin-bottom: 6px; }
+        .product-price {
+            color: var(--success);
+            font-size: 18px;
+            font-weight: 800;
+            margin-bottom: 6px;
+        }
+        .product-stock { font-size: 12px; color: var(--text2); }
+        .urgency-high { color: var(--secondary); }
+        .urgency-medium { color: var(--warning); }
+        .urgency-normal { color: var(--text2); }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: var(--dark); }
+        ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+        .segment-badge {
+            padding: 3px 10px;
+            border-radius: 20px;
+            font-size: 11px;
+            font-weight: 600;
+        }
+        .seg-curious { background: rgba(247,151,30,0.2); color: var(--warning); }
+        .seg-hesitant { background: rgba(255,101,132,0.2); color: var(--secondary); }
+        .seg-buyer { background: rgba(67,233,123,0.2); color: var(--success); }
+        .seg-loyal { background: rgba(108,99,255,0.2); color: var(--primary); }
+        .suggestion-item {
+            background: var(--card2);
+            border-left: 3px solid var(--primary);
+            border-radius: 0 8px 8px 0;
+            padding: 10px 14px;
+            margin-bottom: 8px;
+            font-size: 13px;
+        }
+        @media (max-width: 768px) {
+            .sidebar { display: none; }
+            .main { margin-left: 0; }
+            .grid-2, .grid-3 { grid-template-columns: 1fr; }
+            .stats-grid { grid-template-columns: repeat(2, 1fr); }
+        }
+    </style>
+</head>
+<body>
+
+<!-- SIDEBAR -->
+<div class="sidebar">
+    <div class="logo">
+        <h2>🤖 AI Commerce OS</h2>
+        <span>v5.0 — FULL AUTONOMOUS</span>
+    </div>
+    <div class="nav-item active" onclick="showSection('live')">
+        <span class="nav-icon">📡</span> Live Monitor
+    </div>
+    <div class="nav-item" onclick="showSection('orders')">
+        <span class="nav-icon">🛒</span> Commandes
+    </div>
+    <div class="nav-item" onclick="showSection('customers')">
+        <span class="nav-icon">👥</span> Clients
+    </div>
+    <div class="nav-item" onclick="showSection('products')">
+        <span class="nav-icon">📦</span> Produits
+    </div>
+    <div class="nav-item" onclick="showSection('ai_control')">
+        <span class="nav-icon">🧠</span> Contrôle IA
+    </div>
+    <div class="nav-item" onclick="showSection('analytics')">
+        <span class="nav-icon">📊</span> Analytics
+    </div>
+    <div class="nav-item" onclick="showSection('settings')">
+        <span class="nav-icon">⚙️</span> Paramètres
+    </div>
+</div>
+
+<!-- NOTIFICATION -->
+<div class="notification" id="notification">
+    <div id="notification-text">🔔 Nouvelle notification</div>
+</div>
+
+<!-- MAIN -->
+<div class="main">
+    <div class="topbar">
+        <h1 id="page-title">📡 Live Monitor</h1>
+        <div class="status-badge">
+            <div class="dot"></div>
+            SYSTÈME ACTIF
+        </div>
+    </div>
+
+    <!-- STATS TOP -->
+    <div class="stats-grid" id="stats-grid">
+        <div class="stat-card purple">
+            <div class="stat-label">Commandes Total</div>
+            <div class="stat-value" id="stat-orders">0</div>
+            <div class="stat-sub">toutes plateformes</div>
+        </div>
+        <div class="stat-card green">
+            <div class="stat-label">Revenus Total</div>
+            <div class="stat-value" id="stat-revenue">0</div>
+            <div class="stat-sub">FCFA générés</div>
+        </div>
+        <div class="stat-card red">
+            <div class="stat-label">Clients</div>
+            <div class="stat-value" id="stat-customers">0</div>
+            <div class="stat-sub">base client active</div>
+        </div>
+        <div class="stat-card orange">
+            <div class="stat-label">Taux Conversion</div>
+            <div class="stat-value" id="stat-conversion">0%</div>
+            <div class="stat-sub">messages → ventes</div>
+        </div>
+    </div>
+
+    <!-- SECTION LIVE -->
+    <div class="section active" id="section-live">
+        <div class="grid-2">
+            <div class="card">
+                <h3>💬 Live Feed — Commentaires</h3>
+                <div class="live-feed" id="live-feed">
+                    <div style="text-align:center;color:var(--text2);padding:40px;font-size:13px;">
+                        En attente de commentaires live...
+                    </div>
+                </div>
+                <div class="chat-input-area">
+                    <input type="text" id="test-message" placeholder="Tester un message...">
+                    <select id="test-platform" style="width:130px;background:var(--card2);border:1px solid var(--border);border-radius:8px;padding:8px;color:var(--text);outline:none;">
+                        <option value="tiktok">TikTok</option>
+                        <option value="facebook">Facebook</option>
+                        <option value="instagram">Instagram</option>
+                    </select>
+                    <button class="btn btn-primary" onclick="testMessage()">Envoyer</button>
+                </div>
+            </div>
+            <div class="card">
+                <h3>🔥 Acheteurs Chauds</h3>
+                <div class="live-feed" id="hot-leads">
+                    <div style="text-align:center;color:var(--text2);padding:40px;font-size:13px;">
+                        Aucun acheteur chaud détecté...
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- LIVE SESSIONS -->
+        <div class="card">
+            <h3>📡 Sessions Live</h3>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px;">
+                <div style="flex:1;min-width:200px;background:var(--card2);border-radius:10px;padding:16px;border:1px solid var(--border);">
+                    <div style="color:#000;background:#fff;display:inline-block;padding:3px 10px;border-radius:4px;font-size:11px;font-weight:700;margin-bottom:8px;">TikTok</div>
+                    <div style="font-size:13px;margin-bottom:8px;">TikTok Live</div>
+                    <div style="display:flex;gap:8px;">
+                        <button class="btn btn-success btn-sm" onclick="startSession('tiktok')">▶ Démarrer</button>
+                        <button class="btn btn-danger btn-sm" onclick="stopSession('tiktok')">■ Arrêter</button>
+                    </div>
+                </div>
+                <div style="flex:1;min-width:200px;background:var(--card2);border-radius:10px;padding:16px;border:1px solid var(--border);">
+                    <div style="color:#fff;background:#1877F2;display:inline-block;padding:3px 10px;border-radius:4px;font-size:11px;font-weight:700;margin-bottom:8px;">Facebook</div>
+                    <div style="font-size:13px;margin-bottom:8px;">Facebook Live</div>
+                
